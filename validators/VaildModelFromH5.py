@@ -34,8 +34,10 @@ from base.dataset import H5SplitDataset, H5UnitData
 from base.datatype import UnitData
 from base.draw.Bar import Bar
 from base.draw.CDF import plot_one_cdf
+from base.draw.Poses import draw_trajectory_2d_compare
 from base.draw.Scatter import Scatter
 from base.evaluate import Evaluation, get_cdf_from_err
+from base.interpolate import get_time_series
 from base.model import DataRunner, InertialNetworkData, ModelLoader, NetworkResult
 from base.obj import Obj
 from base.utils import angle_between_vectors, angle_with_x_axis
@@ -80,7 +82,9 @@ def main():
             nr = nr_list[0]
         else:
             # 加载数据
+            print(f"> Loading data: {ud.name}")
             ud.load_data(using_opt=True)
+            print(f"> Data loaded: {ud.name}, gyro shape: {ud.imu_data.gyro.shape}, acce shape: {ud.imu_data.acce.shape}")
             if dap.args.config:
                 print(f"> 加载配置文件：{dap.args.config}")
                 ud.imu_data.calibrate_with(dap.args.config)
@@ -92,21 +96,51 @@ def main():
                 bre.send_pose_data(ud.gt_data, "Groundtruth", color=[192, 72, 72])
 
             # 模型推理
+            print(f"> Running inference: {ud.name}")
             dr = DataRunner(ud, Data, has_init_rerun=True)
             nr_list = dr.predict_batch(nets)
             nr = nr_list[0]
+            print(f"> Inference complete: {ud.name}")
 
             # 计算 ATE
+            print(f"> Computing ATE: {ud.name}")
+            print(f"  gt_data.t_us shape: {ud.gt_data.t_us.shape}")
+            print(f"  nr.poses.t_us shape: {nr_list[0].poses.t_us.shape}")
+            print(f"  nr.poses.ps shape: {nr_list[0].poses.ps.shape}")
             evaluator = Evaluation(ud.gt_data, name=ud.name, rel_duration=1)
+            print(f"  Evaluator created")
+            print(f"  Calling get_eval...")
             evaluator.get_eval(nr_list[0].poses, f"{nets[0].name}_{ud.name}")
+            print(f"  get_eval completed")
             evaluator.save(unit_out_dir / "Eval.json")
+            print(f"> ATE computed: {ud.name}")
 
             # 保存结果
+            print(f"> Saving result: {ud.name}")
             Obj.save((nr_list, evaluator), obj_path)
+            print(f"> Result saved: {ud.name}")
 
             # 绘制 CDF
+            print(f"> Plotting CDF: {ud.name}")
             model_cdf = get_cdf_from_err(nr.err_list, nets[0].name)
             plot_one_cdf(model_cdf, unit_out_dir / "CDF.png", show=False)
+            print(f"> CDF plotted: {ud.name}")
+
+            # 绘制预测轨迹 vs 真值轨迹对比图（需要先插值对齐）
+            print(f"> Plotting trajectory comparison: {ud.name}")
+            # 使用与 evaluator 相同的插值逻辑
+            t_new_us = get_time_series([ud.gt_data.t_us, nr.poses.t_us], rate=200)
+            gt_interp = ud.gt_data.interpolate(t_new_us)
+            pred_interp = nr.poses.interpolate(t_new_us)
+            draw_trajectory_2d_compare(
+                poses_data_list=[gt_interp, pred_interp],
+                labels=["Groundtruth", "Prediction"],
+                colors=["blue", "red"],
+                title=f"Trajectory Comparison - {ud.name}",
+                save_path=unit_out_dir / "Trajectory_Compare.png",
+                show=False,
+            )
+            print(f"> Trajectory comparison plotted: {ud.name}")
 
             if "eval_t_list" in nr.__dict__:
                 Bar(
@@ -149,15 +183,18 @@ def main():
                 angle_error_list.append(angle_error)
 
     # 角度分析
-    mean_angle_error = np.mean(angle_error_list)
-    print(f"Mean Angle Error: {mean_angle_error:.2f} degrees")
-    Scatter(
-        x=angle_list,
-        y=angle_error_list,
-        title="Angle Error",
-        x_label="Angle",
-        y_label="Error",
-    ).save(res_dir)
+    if len(angle_error_list) > 0:
+        mean_angle_error = np.mean(angle_error_list)
+        print(f"Mean Angle Error: {mean_angle_error:.2f} degrees")
+        Scatter(
+            x=angle_list,
+            y=angle_error_list,
+            title="Angle Error",
+            x_label="Angle",
+            y_label="Error",
+        ).save(res_dir)
+    else:
+        print("Warning: No angle error data to plot")
 
     # 合并所有netres的误差项
     all_errors = []

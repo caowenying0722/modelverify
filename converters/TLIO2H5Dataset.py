@@ -52,7 +52,8 @@ from base.dataset.H5Type import (
 
 def get_h5type_code() -> tuple[str, str]:
     """读取H5Type.py文件内容"""
-    h5type_path = Path(__file__).parent / "base" / "dataset" / "H5Type.py"
+    # H5Type.py 位于 src/base/dataset/ 目录
+    h5type_path = Path(__file__).parent.parent / "src" / "base" / "dataset" / "H5Type.py"
     with open(h5type_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 

@@ -40,7 +40,7 @@ HDF5 文件包含以下分组：
 4. 将四元数转换为 scipy Rotation 对象
 5. 保存为两种格式：
    - Base 格式：项目基础数据格式
-   - TLIO 格式：TLIO 算法专用格式
+   - TLIO 格式：TLIO 算法专用格式 (已禁用)
 
 === 使用示例 ===
     # 转换单个文件
@@ -57,7 +57,7 @@ HDF5 文件包含以下分组：
     #   ├── test/
     #   └── valid/
     #
-    # /path/to/TLIO_dataset/
+    # /path/to/TLIO_dataset/ (不再生成)
     #   ├── train/
     #   ├── test/
     #   └── valid/
@@ -78,7 +78,8 @@ from h5py import Group
 from scipy.spatial.transform import Rotation
 
 from base.datatype import GroundTruthData, ImuData
-from base.serialize import TLIOSerializer, UnitSerializer
+# from base.serialize import TLIOSerializer, UnitSerializer # 注释掉未使用的引用
+from base.serialize import UnitSerializer
 
 # 文件结构
 # 'para', 'test', 'train', 'valid'
@@ -131,18 +132,18 @@ class H5Loader:
             data = self._parse_unit(unit)
             # 保存数据
             base_unit_dir = self.base_group_dir / key
-            tlio_unit_dir = self.tlio_group_dir / key
+            # tlio_unit_dir = self.tlio_group_dir / key # 注释掉 TLIO 路径
             UnitSerializer(*data).save(base_unit_dir)
-            TLIOSerializer(*data).save(tlio_unit_dir)
+            # TLIOSerializer(*data).save(tlio_unit_dir) # 注释掉 TLIO 保存逻辑
 
     def convert_all(self):
         groups = ["train", "test", "valid"]
 
         self.base_dir = self.savepath
-        self.tlio_dir = self.savepath.parent / f"TLIO_{self.savepath.name}"
+        # self.tlio_dir = self.savepath.parent / f"TLIO_{self.savepath.name}"
         for key in groups:
             self.base_group_dir = self.base_dir / key
-            self.tlio_group_dir = self.tlio_dir / key
+            # self.tlio_group_dir = self.tlio_dir / key
 
             group = self.h5_data[key]
             assert isinstance(group, Group)
@@ -171,7 +172,7 @@ def main():
     h5_loader.convert_all()
     print("转换完成！")
     print(f"Base 格式输出: {h5_loader.base_dir}")
-    print(f"TLIO 格式输出: {h5_loader.tlio_dir}")
+    # print(f"TLIO 格式输出: {h5_loader.tlio_dir}") # 注释掉输出信息
 
 
 if __name__ == "__main__":

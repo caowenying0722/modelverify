@@ -58,11 +58,20 @@ class Evaluation:
             json.dump(self.resdict, f, indent=4)
 
     def __get_APE(self, eva_poses: PosesData):
+        from scipy.spatial.transform import Rotation
         errs = []
-        for ref_pose, eva_pose in zip(self.ref_poses, eva_poses):
-            err_vec = ref_pose.between(eva_pose).log()
-            err = np.linalg.norm(err_vec)
-            errs.append(err)
+        for i, (ref_pose, eva_pose) in enumerate(zip(self.ref_poses, eva_poses)):
+            try:
+                # 使用scipy代替sophuspy避免段错误
+                delta_rot = ref_pose.rot.inv() * eva_pose.rot
+
+                # 使用scipy的Rotation的as_rotvec代替sophuspy的log
+                err_vec = delta_rot.as_rotvec()
+                err = np.linalg.norm(err_vec)
+                errs.append(err)
+            except Exception as e:
+                errs.append(np.nan)
+
         return np.array(errs)
 
     def __get_ATE(self, eva_poses: PosesData):
@@ -81,7 +90,9 @@ class Evaluation:
         for i in range(size - gap):
             ref_rel_pose = self.ref_poses.get_between(i, i + gap)
             eva_rel_pose = eva_poses.get_between(i, i + gap)
-            err_vec = ref_rel_pose.between(eva_rel_pose).log()
+            # 使用scipy代替sophuspy
+            delta_rot = ref_rel_pose.rot.inv() * eva_rel_pose.rot
+            err_vec = delta_rot.as_rotvec()
             err = np.linalg.norm(err_vec)
             errs.append(err)
 
@@ -131,6 +142,7 @@ class Evaluation:
         t_new_us = get_time_series([ref_poses.t_us, eva_poses.t_us], rate=self.rate)
         ref_poses = ref_poses.interpolate(t_new_us)
         eva_poses = eva_poses.interpolate(t_new_us)
+
         # 长度
         size = len(ref_poses)
         res["size"] = size

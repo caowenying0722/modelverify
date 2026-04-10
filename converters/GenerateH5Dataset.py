@@ -32,6 +32,7 @@
       - index_maps/: 样本索引映射（train_index/val_index/test_index）
 """
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -114,7 +115,7 @@ def get_h5type_code() -> tuple[str, str]:
     Returns:
         tuple: (readme, code) - readme是文件头部的文档说明，code是完整的文件内容
     """
-    h5type_path = Path(__file__).parent / "base" / "dataset" / "H5Type.py"
+    h5type_path = Path(__file__).parent.parent / "src" / "base" / "dataset" / "H5Type.py"
     with open(h5type_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
@@ -138,12 +139,13 @@ def get_h5type_code() -> tuple[str, str]:
     return readme, code
 
 
-def unit_data_to_sequence(ud: UnitData) -> Sequence:
+def unit_data_to_sequence(ud: UnitData, raw_extract: bool = True) -> Sequence:
     """
     将UnitData转换为Sequence对象
 
     Args:
         ud: UnitData对象
+        raw_extract: 是否纯提取原始数据，不做插值/速度计算/坐标变换 (默认: True)
 
     Returns:
         Sequence对象
@@ -151,19 +153,69 @@ def unit_data_to_sequence(ud: UnitData) -> Sequence:
     # 确保数据已加载
     ud.load_data()
 
-    # 真值和IMU插值对齐
-    ts_us = []
-    ts_us.append(ud.imu_data.t_us)
-    ts_us.append(ud.gt_data.t_us)
-    t_new_us = get_time_series(ts_us)
-    ud.imu_data = ud.imu_data.interpolate(t_new_us)
-    ud.gt_data = ud.gt_data.interpolate(t_new_us)
+    if raw_extract:
+        # ========== 纯格式提取，不改变任何数据 ==========
+        # 直接使用原始数据，不插值、不计算速度、不坐标变换
+        num_rows = len(ud.imu_data.t_us)
+        t_start_us = int(ud.imu_data.t_us[0])
+        t_end_us = int(ud.imu_data.t_us[-1])
+        frequency_hz = ud.gt_data.rate
 
-    # 计算序列属性
-    num_rows = len(ud.imu_data.t_us)
-    t_start_us = int(ud.imu_data.t_us[0])
-    t_end_us = int(ud.imu_data.t_us[-1])
-    frequency_hz = ud.gt_data.rate
+        # 直接使用原始时间戳
+        t_us = ud.imu_data.t_us.astype(np.int64)
+
+        # IMU数据 [1, N, 6]: gyr(3), acc(3)
+        imu_data = np.column_stack([ud.imu_data.gyro, ud.imu_data.acce])[np.newaxis, :, :]
+
+        # 磁力计数据 [1, N, 3]
+        mag_data = ud.imu_data.magn[np.newaxis, :, :]
+
+        # 真值数据 [N, 10]: pos(3), qwxyz(4), vel(3)
+        # 速度从位置数据计算
+        quats = ud.gt_data.rots.as_quat(scalar_first=True)
+        vel = calculate_velocity(ud.gt_data.t_us, ud.gt_data.ps)
+        ground_truth_array = np.column_stack([ud.gt_data.ps, quats, vel])
+
+        # 对齐数据直接使用原始IMU（不变换坐标系）
+        aligned_data = create_aligned_data(
+            t_us=t_us,
+            gyro=ud.imu_data.gyro,
+            acc=ud.imu_data.acce,
+            pos=ud.gt_data.ps,
+            quats=quats,
+            vel=vel,
+        )
+    else:
+        # ========== 原版处理（插值 + 速度计算 + 坐标变换） ==========
+        # 真值和IMU插值对齐
+        ts_us = [ud.imu_data.t_us, ud.gt_data.t_us]
+        t_new_us = get_time_series(ts_us)
+        ud.imu_data = ud.imu_data.interpolate(t_new_us)
+        ud.gt_data = ud.gt_data.interpolate(t_new_us)
+
+        num_rows = len(ud.imu_data.t_us)
+        t_start_us = int(ud.imu_data.t_us[0])
+        t_end_us = int(ud.imu_data.t_us[-1])
+        frequency_hz = ud.gt_data.rate
+
+        t_us = ud.imu_data.t_us.astype(np.int64)
+
+        imu_data = np.column_stack([ud.imu_data.gyro, ud.imu_data.acce])[np.newaxis, :, :]
+        mag_data = ud.imu_data.magn[np.newaxis, :, :]
+
+        vel = calculate_velocity(ud.gt_data.t_us, ud.gt_data.ps)
+        quats = ud.gt_data.rots.as_quat(scalar_first=True)
+        ground_truth_array = np.column_stack([ud.gt_data.ps, quats, vel])
+
+        imu_global = ud.imu_data.transform(ud.gt_data.rots)
+        aligned_data = create_aligned_data(
+            t_us=t_us,
+            gyro=imu_global.gyro,
+            acc=imu_global.acce,
+            pos=ud.gt_data.ps,
+            quats=quats,
+            vel=vel,
+        )
 
     attributes = SequenceAttributes(
         num_rows=num_rows,
@@ -172,46 +224,12 @@ def unit_data_to_sequence(ud: UnitData) -> Sequence:
         frequency_hz=frequency_hz,
     )
 
-    # 统一时间戳
-    t_us = ud.imu_data.t_us.astype(np.int64)
-
-    # 准备IMU数据 [1, N, 6]: gyr(3), acc(3)，不包含时间戳
-    imu_data_array = np.column_stack([ud.imu_data.gyro, ud.imu_data.acce])
-    # 转换为 [1, N, 6] 格式，1个传感器
-    imu_data = imu_data_array[np.newaxis, :, :]
-
-    # 准备磁力计数据 [1, N, 3]: mag(3)，不包含时间戳
-    mag_data_array = ud.imu_data.magn
-    # 转换为 [1, N, 3] 格式，1个传感器
-    mag_data = mag_data_array[np.newaxis, :, :]
-
-    # 准备真值数据 [N, 10]: pos(3), qwxyz(4), vel(3)，不包含时间戳
-    # 计算速度
-    vel = calculate_velocity(ud.gt_data.t_us, ud.gt_data.ps)
-
-    # 准备四元数 (qw, qx, qy, qz)
-    quats = ud.gt_data.rots.as_quat(scalar_first=True)
-
-    ground_truth_array = np.column_stack([ud.gt_data.ps, quats, vel])
-
     resampled_data = ResampledData(
-        t_us=t_us,  # 统一时间戳
-        imu=imu_data,  # [1, N, 6] gyr(3), acc(3)
-        mag=mag_data,  # [1, N, 3] mag(3)
-        barom=None,  # 气压计数据为空（UnitData中没有气压计数据）
-        ground_truth=ground_truth_array,  # [N, 10] pos(3), qwxyz(4), vel(3)
-    )
-
-    imu_global = ud.imu_data.transform(ud.gt_data.rots)
-
-    # 创建旋转对齐数据
-    aligned_data = create_aligned_data(
         t_us=t_us,
-        gyro=imu_global.gyro,
-        acc=imu_global.acce,
-        pos=ud.gt_data.ps,
-        quats=quats,
-        vel=vel,
+        imu=imu_data,
+        mag=mag_data,
+        barom=None,
+        ground_truth=ground_truth_array,
     )
 
     return Sequence(
@@ -304,6 +322,10 @@ def main():
         )
 
         # 创建H5文件并写入数据
+        # 确保父目录存在
+        output_file = Path(output_path)
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+
         with H5Dataset(output_path, mode="w") as h5_dataset:
             # 写入元数据
             h5_dataset.create_metadata(metadata)
@@ -336,9 +358,33 @@ def main():
             print(f"    Val indices: {len(index_maps.val_index)} samples")
             print(f"    Test indices: {len(index_maps.test_index)} samples")
 
+        # 计算总里程
+        total_distance_m = 0.0
+        for seq in sequences:
+            if seq.resampled and seq.resampled.ground_truth is not None:
+                # ground_truth: [N, 10] pos(3), qwxyz(4), vel(3)
+                pos = seq.resampled.ground_truth[:, :3]  # 位置 [N, 3]
+                # 计算位移累加
+                diff = np.diff(pos, axis=0)
+                segment_distances = np.linalg.norm(diff, axis=1)
+                total_distance_m += np.sum(segment_distances)
+
+        # 保存统计信息到 txt 文件
+        stats_file = output_file.parent / "dataset_stats.txt"
+        with open(stats_file, "w", encoding="utf-8") as f:
+            f.write(f"Dataset Statistics\n")
+            f.write(f"==================\n")
+            f.write(f"Total sequences: {len(sequences)}\n")
+            f.write(f"Total duration (hours): {total_duration_hours:.4f}\n")
+            f.write(f"Total duration (seconds): {total_duration_us / 1e6:.2f}\n")
+            f.write(f"Total distance (meters): {total_distance_m:.2f}\n")
+            f.write(f"Total distance (km): {total_distance_m / 1000:.4f}\n")
+
         print(f"\n✓ Successfully saved H5Dataset with {len(sequences)} sequences")
         print(f"  Output file: {output_path}")
         print(f"  Total duration: {total_duration_hours:.2f} hours")
+        print(f"  Total distance: {total_distance_m:.2f} meters ({total_distance_m / 1000:.4f} km)")
+        print(f"  Stats saved to: {stats_file}")
     else:
         print("! No sequences to save")
 

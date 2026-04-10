@@ -22,4 +22,5 @@ results/
 /*.pt
 /*.png
 
-.codeartsdoer
+.codeartsdoerimudata/
+imudata/
